@@ -50,6 +50,17 @@ function build() {
     checkFile(BUNDLE_PATH, 'dist/bundle.js');
     checkFile(LOADER_PATH, 'loader/st-status-monitor-loader.js');
 
+    // 验证 dist/bundle.js 满足 Loader 的完整性校验规则
+    if (
+        bundle.length < 500 ||
+        !bundle.includes("SCRIPT_ID = 'st-status-monitor'") ||
+        !bundle.includes('BUILD_HASH') ||
+        !bundle.trim().endsWith('})();')
+    ) {
+        throw new Error('[dist/bundle.js] Failed loader integrity validation');
+    }
+    console.log('[OK] dist/bundle.js passed loader integrity validation');
+
     console.log(`[DONE] Built v${VERSION} (${buildHash}) at ${buildTime}`);
 }
 

@@ -190,7 +190,9 @@
 
     function validateBundleCode(code) {
         if (typeof code !== 'string' || code.length < 500) return false;
-        if (!code.includes('st-status-monitor-runtime')) return false;
+        if (!code.includes("SCRIPT_ID = 'st-status-monitor'")) return false;
+        if (!code.includes('BUILD_HASH')) return false;
+        if (!code.trim().endsWith('})();')) return false;
         return true;
     }
 

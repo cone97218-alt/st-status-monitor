@@ -19,7 +19,7 @@
 
     const BUILD_VERSION = '1.0.0';
     const BUILD_HASH = '01329d75d3bc';
-    const BUILD_TIME = '2026-12-07T10:31:44.858Z';
+    const BUILD_TIME = '2026-12-07T10:36:16.285Z';
 
     // 清理旧实例（热重载 / 重复执行幂等）
     if (typeof host[RUNTIME_KEY] === 'function') {
