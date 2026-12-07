@@ -483,18 +483,27 @@
                 align-items: center;
                 justify-content: center;
                 gap: 5px;
+                min-width: 32px;
                 height: 32px;
-                padding: 0 10px;
+                padding: 0 9px;
                 border-radius: 8px;
                 border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
                 background: rgba(128, 128, 128, 0.12);
                 color: inherit;
-                font-size: 12px;
+                font-size: 13px;
                 cursor: pointer;
                 white-space: nowrap;
             }
             #${MODAL_ID} .stm-icon-btn:hover {
                 background: rgba(128, 128, 128, 0.24);
+            }
+            #${MODAL_ID} .stm-icon-btn.is-clean {
+                border-color: rgba(34, 197, 94, 0.42);
+                background: rgba(34, 197, 94, 0.14);
+                color: #4ade80;
+            }
+            #${MODAL_ID} .stm-icon-btn.is-clean:hover {
+                background: rgba(34, 197, 94, 0.25);
             }
             #${MODAL_ID} .stm-icon-btn.is-spinning i {
                 animation: stm-spin 0.8s linear infinite;
@@ -881,13 +890,16 @@
                         <span class="stm-ver-pill">${escapeHtml(verTag)}</span>
                     </h3>
                     <div class="stm-header-actions">
-                        <button type="button" class="stm-icon-btn" data-action="export" title="备份">
-                            <i class="fa-solid fa-download"></i><span>备份</span>
+                        <button type="button" class="stm-icon-btn is-clean" data-action="clean-safe" title="一键清理可清理缓存" aria-label="一键清理">
+                            <i class="fa-solid fa-broom"></i>
                         </button>
-                        <button type="button" class="stm-icon-btn" data-action="refresh" title="刷新">
-                            <i class="fa-solid fa-rotate-right"></i><span>刷新</span>
+                        <button type="button" class="stm-icon-btn" data-action="export" title="备份" aria-label="备份">
+                            <i class="fa-solid fa-download"></i>
                         </button>
-                        <button type="button" class="stm-icon-btn" data-action="close" title="关闭">
+                        <button type="button" class="stm-icon-btn" data-action="refresh" title="刷新" aria-label="刷新">
+                            <i class="fa-solid fa-rotate-right"></i>
+                        </button>
+                        <button type="button" class="stm-icon-btn" data-action="close" title="关闭" aria-label="关闭">
                             <i class="fa-solid fa-xmark"></i>
                         </button>
                     </div>
@@ -937,6 +949,10 @@
             }
             if (action === 'export') {
                 exportLocalStorage();
+                return;
+            }
+            if (action === 'clean-safe') {
+                promptCleanSafeItems();
                 return;
             }
             if (action === 'toggle-sort') {
@@ -1094,6 +1110,45 @@
         } catch (err) {
             notify('error', `删除失败：${err && err.message ? err.message : err}`);
         }
+    }
+
+    async function promptCleanSafeItems() {
+        const snap = state.snapshot || await collectSnapshot();
+        const safeItems = snap.ls.items.filter((it) => it.advice === 'safe');
+        if (safeItems.length === 0) {
+            notify('info', '当前没有标记为「可清理」的缓存项，无需清理。');
+            return;
+        }
+
+        const totalBytes = safeItems.reduce((sum, it) => sum + it.bytes, 0);
+        const previewNames = safeItems
+            .slice(0, 5)
+            .map((it) => `${it.title}（${formatBytes(it.bytes)}）`)
+            .join('、');
+        const moreText = safeItems.length > 5 ? ` 等共 ${safeItems.length} 项` : ` 共 ${safeItems.length} 项`;
+
+        const confirmed = await openConfirmDialog({
+            title: '一键清理安全缓存？',
+            message: `将清理：${previewNames}${moreText}，预计释放 ${formatBytes(totalBytes)}。不会删除任何「核心·勿删」或「扩展/偏好」配置。`,
+            confirmText: '开始清理',
+            danger: true,
+        });
+        if (!confirmed) return;
+
+        let removedCount = 0;
+        let freedBytes = 0;
+        for (let i = 0; i < safeItems.length; i++) {
+            const it = safeItems[i];
+            try {
+                host.localStorage.removeItem(it.key);
+                removedCount += 1;
+                freedBytes += it.bytes;
+                if (state.expandedKey === it.key) state.expandedKey = null;
+            } catch (_) { /* ignore single failure */ }
+        }
+
+        notify('success', `已清理 ${removedCount} 项缓存，共释放 ${formatBytes(freedBytes)}`);
+        await refreshModal(false);
     }
 
     function exportLocalStorage() {
