@@ -12,7 +12,7 @@ const DIST_DIR = path.join(ROOT, 'dist');
 const BUNDLE_PATH = path.join(DIST_DIR, 'bundle.js');
 const VERSION_PATH = path.join(DIST_DIR, 'version.json');
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 function checkFile(filePath, label) {
     execFileSync(process.execPath, ['--check', filePath], { stdio: 'inherit' });

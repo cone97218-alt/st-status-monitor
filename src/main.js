@@ -44,6 +44,8 @@
         searchQuery: '',
         sortBy: 'size',  // 'size' | 'name'
         expandedKey: null,
+        selectMode: false,
+        selectedKeys: new Set(),
         menuObserver: null,
         snapshot: null,
         updateChecking: false,
@@ -657,6 +659,58 @@
                 padding: 10px 12px;
                 cursor: pointer;
             }
+            #${MODAL_ID} .stm-item.is-selected {
+                border-color: rgba(239, 68, 68, 0.55);
+                background: rgba(239, 68, 68, 0.1);
+            }
+            #${MODAL_ID} .stm-check-box {
+                width: 20px;
+                height: 20px;
+                border-radius: 6px;
+                border: 1.5px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.28));
+                background: rgba(0, 0, 0, 0.16);
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                flex-shrink: 0;
+                font-size: 11px;
+                color: transparent;
+                transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+            }
+            #${MODAL_ID} .stm-item.is-selected .stm-check-box {
+                border-color: #ef4444;
+                background: #ef4444;
+                color: #ffffff;
+            }
+            #${MODAL_ID} .stm-batch-bar {
+                display: none;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                padding: 10px 16px;
+                border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+                background: rgba(0, 0, 0, 0.18);
+                flex-shrink: 0;
+                flex-wrap: wrap;
+            }
+            #${MODAL_ID} .stm-batch-bar.is-visible {
+                display: flex;
+            }
+            #${MODAL_ID} .stm-batch-info {
+                font-size: 12px;
+                opacity: 0.9;
+            }
+            #${MODAL_ID} .stm-batch-actions {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                flex-wrap: wrap;
+            }
+            #${MODAL_ID} .stm-icon-btn.is-active {
+                border-color: rgba(59, 130, 246, 0.55);
+                background: rgba(59, 130, 246, 0.2);
+                color: #60a5fa;
+            }
             #${MODAL_ID} .stm-item-main {
                 min-width: 0;
                 flex: 1;
@@ -912,12 +966,24 @@
                     </div>
                     <div class="stm-toolbar" data-role="ls-toolbar">
                         <input type="search" class="stm-search" data-role="search" placeholder="搜索中文用途或英文名..." />
+                        <button type="button" class="stm-icon-btn" data-action="toggle-select" data-role="select-btn" title="批量删除">
+                            <i class="fa-solid fa-list-check"></i><span>批量</span>
+                        </button>
                         <button type="button" class="stm-icon-btn" data-action="toggle-sort" title="切换排序">
                             <i class="fa-solid fa-arrow-down-wide-short"></i><span data-role="sort-label">按大小</span>
                         </button>
                     </div>
                 </div>
                 <div class="stm-body" data-role="body"></div>
+                <div class="stm-batch-bar" data-role="batch-bar">
+                    <div class="stm-batch-info" data-role="batch-info">已选 0 项</div>
+                    <div class="stm-batch-actions">
+                        <button type="button" class="stm-btn-sm" data-action="select-non-core">全选非核心</button>
+                        <button type="button" class="stm-btn-sm" data-action="clear-selection">清空勾选</button>
+                        <button type="button" class="stm-btn-sm stm-btn-danger" data-action="batch-delete">删除已选</button>
+                        <button type="button" class="stm-btn-sm" data-action="toggle-select">取消</button>
+                    </div>
+                </div>
             </div>
         `;
 
@@ -962,6 +1028,27 @@
                 renderBody();
                 return;
             }
+            if (action === 'toggle-select') {
+                state.selectMode = !state.selectMode;
+                if (!state.selectMode) state.selectedKeys.clear();
+                updateBatchUi();
+                renderBody();
+                return;
+            }
+            if (action === 'select-non-core') {
+                selectAllNonCore();
+                return;
+            }
+            if (action === 'clear-selection') {
+                state.selectedKeys.clear();
+                updateBatchUi();
+                renderBody();
+                return;
+            }
+            if (action === 'batch-delete') {
+                promptBatchDelete();
+                return;
+            }
             if (action === 'copy-val') {
                 const key = btn.getAttribute('data-key');
                 try {
@@ -989,14 +1076,22 @@
                 });
                 const toolbar = overlay.querySelector('[data-role="ls-toolbar"]');
                 if (toolbar) toolbar.style.display = tab === 'ls' ? 'flex' : 'none';
+                updateBatchUi();
                 renderBody();
                 return;
             }
 
             const toggleKey = btn.getAttribute('data-toggle-key');
             if (toggleKey !== null) {
-                state.expandedKey = state.expandedKey === toggleKey ? null : toggleKey;
-                renderBody();
+                if (state.selectMode) {
+                    if (state.selectedKeys.has(toggleKey)) state.selectedKeys.delete(toggleKey);
+                    else state.selectedKeys.add(toggleKey);
+                    updateBatchUi();
+                    renderBody();
+                } else {
+                    state.expandedKey = state.expandedKey === toggleKey ? null : toggleKey;
+                    renderBody();
+                }
             }
         }, { signal });
 
@@ -1151,6 +1246,109 @@
         await refreshModal(false);
     }
 
+    function getFilteredLsItems() {
+        if (!state.snapshot) return [];
+        let list = state.snapshot.ls.items.slice();
+        if (state.searchQuery) {
+            const q = state.searchQuery;
+            list = list.filter((it) =>
+                it.key.toLowerCase().includes(q) ||
+                it.title.toLowerCase().includes(q) ||
+                it.desc.toLowerCase().includes(q)
+            );
+        }
+        if (state.sortBy === 'name') {
+            list.sort((a, b) => a.key.localeCompare(b.key));
+        } else {
+            list.sort((a, b) => b.bytes - a.bytes);
+        }
+        return list;
+    }
+
+    function updateBatchUi() {
+        const overlay = doc.getElementById(MODAL_ID);
+        if (!overlay) return;
+
+        const selectBtn = overlay.querySelector('[data-role="select-btn"]');
+        if (selectBtn) selectBtn.classList.toggle('is-active', state.selectMode);
+
+        const batchBar = overlay.querySelector('[data-role="batch-bar"]');
+        if (!batchBar) return;
+        const visible = state.selectMode && state.activeTab === 'ls';
+        batchBar.classList.toggle('is-visible', visible);
+        if (!visible) return;
+
+        const itemsByKey = new Map();
+        if (state.snapshot) {
+            state.snapshot.ls.items.forEach((it) => itemsByKey.set(it.key, it));
+        }
+        let selectedBytes = 0;
+        let selectedCount = 0;
+        state.selectedKeys.forEach((k) => {
+            const it = itemsByKey.get(k);
+            if (it) {
+                selectedCount += 1;
+                selectedBytes += it.bytes;
+            }
+        });
+
+        const info = overlay.querySelector('[data-role="batch-info"]');
+        if (info) {
+            info.textContent = selectedCount > 0
+                ? `已选 ${selectedCount} 项（共 ${formatBytes(selectedBytes)}）`
+                : '点击下方条目勾选要删除的项';
+        }
+    }
+
+    function selectAllNonCore() {
+        const list = getFilteredLsItems();
+        list.forEach((it) => {
+            if (!it.isCore) state.selectedKeys.add(it.key);
+        });
+        updateBatchUi();
+        renderBody();
+    }
+
+    async function promptBatchDelete() {
+        if (!state.snapshot) return;
+        const targets = state.snapshot.ls.items.filter((it) => state.selectedKeys.has(it.key));
+        if (targets.length === 0) {
+            notify('info', '请先勾选要删除的存储项');
+            return;
+        }
+
+        const totalBytes = targets.reduce((sum, it) => sum + it.bytes, 0);
+        const coreCount = targets.filter((it) => it.isCore).length;
+        const coreWarn = coreCount > 0
+            ? ` 特别注意：其中包含 ${coreCount} 项「核心·勿删」配置，删除后可能导致酒馆部分设置重置！强烈建议先点右上角下载图标备份。`
+            : ' 删除后无法撤销，如不确定可先点右上角下载图标备份。';
+
+        const confirmed = await openConfirmDialog({
+            title: `确认批量删除这 ${targets.length} 项？`,
+            message: `预计释放 ${formatBytes(totalBytes)}。${coreWarn}`,
+            confirmText: `删除 ${targets.length} 项`,
+            danger: true,
+        });
+        if (!confirmed) return;
+
+        let removedCount = 0;
+        let freedBytes = 0;
+        for (let i = 0; i < targets.length; i++) {
+            const it = targets[i];
+            try {
+                host.localStorage.removeItem(it.key);
+                removedCount += 1;
+                freedBytes += it.bytes;
+                state.selectedKeys.delete(it.key);
+                if (state.expandedKey === it.key) state.expandedKey = null;
+            } catch (_) { /* ignore single failure */ }
+        }
+
+        if (state.selectedKeys.size === 0) state.selectMode = false;
+        notify('success', `已批量删除 ${removedCount} 项，释放 ${formatBytes(freedBytes)}`);
+        await refreshModal(false);
+    }
+
     function exportLocalStorage() {
         try {
             const dump = {};
@@ -1267,20 +1465,8 @@
         const snap = state.snapshot;
 
         if (state.activeTab === 'ls') {
-            let list = snap.ls.items.slice();
-            if (state.searchQuery) {
-                const q = state.searchQuery;
-                list = list.filter((it) =>
-                    it.key.toLowerCase().includes(q) ||
-                    it.title.toLowerCase().includes(q) ||
-                    it.desc.toLowerCase().includes(q)
-                );
-            }
-            if (state.sortBy === 'name') {
-                list.sort((a, b) => a.key.localeCompare(b.key));
-            } else {
-                list.sort((a, b) => b.bytes - a.bytes);
-            }
+            const list = getFilteredLsItems();
+            updateBatchUi();
 
             if (list.length === 0) {
                 body.innerHTML = `<div class="stm-empty">${state.searchQuery ? '没有匹配的存储项' : '本地存储当前为空'}</div>`;
@@ -1290,7 +1476,8 @@
             const html = list.map((it) => {
                 const share = snap.ls.totalBytes > 0 ? ((it.bytes / snap.ls.totalBytes) * 100).toFixed(1) : '0.0';
                 const isLarge = it.bytes >= 200 * 1024;
-                const isExpanded = state.expandedKey === it.key;
+                const isSelected = state.selectMode && state.selectedKeys.has(it.key);
+                const isExpanded = !state.selectMode && state.expandedKey === it.key;
                 let previewHtml = '';
 
                 if (isExpanded) {
@@ -1304,9 +1491,25 @@
                     `;
                 }
 
+                const checkBoxHtml = state.selectMode
+                    ? `<div class="stm-check-box" aria-hidden="true"><i class="fa-solid fa-check"></i></div>`
+                    : '';
+
+                const actionsHtml = state.selectMode ? '' : `
+                    <div class="stm-item-actions">
+                        <button type="button" class="stm-btn-sm" data-action="copy-val" data-key="${escapeHtml(it.key)}" title="复制内容">
+                            <i class="fa-regular fa-copy"></i>
+                        </button>
+                        <button type="button" class="stm-btn-sm stm-btn-danger" data-action="delete-key" data-key="${escapeHtml(it.key)}" data-title="${escapeHtml(it.title)}" data-bytes="${it.bytes}" data-core="${it.isCore ? '1' : '0'}" title="删除">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    </div>
+                `;
+
                 return `
-                    <div class="stm-item">
+                    <div class="stm-item ${isSelected ? 'is-selected' : ''}">
                         <div class="stm-item-head" data-toggle-key="${escapeHtml(it.key)}">
+                            ${checkBoxHtml}
                             <div class="stm-item-main">
                                 <div class="stm-item-title-row">
                                     <span>${escapeHtml(it.title)}</span>
@@ -1315,16 +1518,9 @@
                                 </div>
                                 <div class="stm-item-key">${escapeHtml(it.key)}</div>
                                 <div class="stm-item-desc">${escapeHtml(it.desc)}</div>
-                                <div class="stm-item-meta">${formatBytes(it.bytes)}（占已用 ${share}% · ${it.chars.toLocaleString()} 字符）· 点击${isExpanded ? '收起' : '预览内容'}</div>
+                                <div class="stm-item-meta">${formatBytes(it.bytes)}（占已用 ${share}% · ${it.chars.toLocaleString()} 字符）· ${state.selectMode ? (isSelected ? '已勾选' : '点击勾选') : `点击${isExpanded ? '收起' : '预览内容'}`}</div>
                             </div>
-                            <div class="stm-item-actions">
-                                <button type="button" class="stm-btn-sm" data-action="copy-val" data-key="${escapeHtml(it.key)}" title="复制内容">
-                                    <i class="fa-regular fa-copy"></i>
-                                </button>
-                                <button type="button" class="stm-btn-sm stm-btn-danger" data-action="delete-key" data-key="${escapeHtml(it.key)}" data-title="${escapeHtml(it.title)}" data-bytes="${it.bytes}" data-core="${it.isCore ? '1' : '0'}" title="删除">
-                                    <i class="fa-solid fa-trash-can"></i>
-                                </button>
-                            </div>
+                            ${actionsHtml}
                         </div>
                         ${previewHtml}
                     </div>
