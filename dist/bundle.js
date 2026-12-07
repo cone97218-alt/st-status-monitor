@@ -1,6 +1,6 @@
 // ==SillyTavern Helper Script==
-// 名称：酒馆状态监测（Storage & 运行状态监控）
-// 用途：按需监测 localStorage 占用与明细、Storage 配额、IndexedDB、聊天/DOM/内存状态，爆满时及时提醒清理
+// 名称：状态监测（Storage & 运行状态监控）
+// 用途：按需监测本地存储占用与明细、自动中文解读键名用途、爆满及时提醒清理
 // 仓库：https://github.com/cone97218-alt/st-status-monitor
 
 (function () {
@@ -17,9 +17,9 @@
     const MENU_ITEM_ID = `${SCRIPT_ID}-menu-item`;
     const MODAL_ID = `${SCRIPT_ID}-modal`;
 
-    const BUILD_VERSION = '1.0.0';
-    const BUILD_HASH = '01329d75d3bc';
-    const BUILD_TIME = '2026-12-07T10:36:16.285Z';
+    const BUILD_VERSION = '1.1.0';
+    const BUILD_HASH = 'db9f5c91653d';
+    const BUILD_TIME = '2026-12-07T10:46:38.060Z';
 
     // 清理旧实例（热重载 / 重复执行幂等）
     if (typeof host[RUNTIME_KEY] === 'function') {
@@ -32,11 +32,10 @@
 
     // 监测配置（按需检测：进入时检测一次 + 打开面板/手动刷新时检测一次，零后台定时器）
     const CONFIG = {
-        // 大多数浏览器 localStorage 实际配额为 5MB（按 UTF-16 每字符 2 字节计算约 5 * 1024 * 1024 bytes）
-        lsQuotaBytes: 5 * 1024 * 1024,
-        warnRatio: 0.75,      // 75% 黄色警告
-        dangerRatio: 0.90,    // 90% 红色危险提醒
-        domWarnCount: 15000,  // DOM 节点过多提醒阈值
+        lsQuotaBytes: 5 * 1024 * 1024, // 5MB 配额估算（UTF-16 每字符 2 字节）
+        warnRatio: 0.75,               // 75% 黄色警告
+        dangerRatio: 0.90,             // 90% 红色危险提醒
+        domWarnCount: 15000,           // 页面元素过多提醒阈值
     };
 
     const state = {
@@ -50,24 +49,113 @@
         updateChecking: false,
     };
 
-    // 常见核心/敏感 Key 关键词（仅用于给用户打标提示，防止误删）
-    const CORE_KEY_PATTERNS = [
-        /^settings$/i,
-        /^themes?$/i,
-        /^presets?$/i,
-        /^sillytavern/i,
-        /^st_/i,
-        /^power_user/i,
-        /^oai_/i,
-        /^nai_/i,
-        /^kobold/i,
-        /^textgen/i,
-        /^extensions/i,
-        /^tavern_helper/i,
+    // 常见 localStorage 键名中文词典与清理建议
+    // advice: 'core'(核心勿删) | 'safe'(通常可清理) | 'ext'(扩展/偏好数据)
+    const KEY_RULES = [
+        { re: /^settings$/i, title: '酒馆全局设置', desc: '核心界面与功能开关配置，删除会恢复默认设置', advice: 'core' },
+        { re: /^power_user/i, title: '酒馆高级用户设置', desc: '排版、主题、上下文等高级配置，建议保留', advice: 'core' },
+        { re: /^themes?$/i, title: '界面主题配置', desc: '自定义配色与主题设置，删除会恢复默认主题', advice: 'core' },
+        { re: /^presets?$/i, title: '模型参数预设', desc: 'AI 回复参数与提示词预设，重要数据请保留', advice: 'core' },
+        { re: /^(oai|openai|claude|makersuite|google|deepseek|openrouter|mistral|cohere|groq|perplexity|vertex)/i, title: 'API 接口配置', desc: '大模型接口地址、模型选择或对话参数', advice: 'core' },
+        { re: /^(nai|novelai|kobold|textgen|horde|ollama|vllm|tabby|aphrodite)/i, title: '本地/第三方模型配置', desc: '对应模型后端的连接与生成参数', advice: 'core' },
+        { re: /(api[_-]?key|token|auth|secret|csrf|session)/i, title: '登录凭证或密钥', desc: '身份验证或接口密钥信息，建议保留', advice: 'core' },
+        { re: /^(extensions|extension_settings)/i, title: '扩展插件总配置', desc: '已安装扩展的开关与参数设置', advice: 'core' },
+        { re: /^(tavern_helper|js_slash_runner|th_)/i, title: '酒馆助手数据', desc: '酒馆助手脚本或变量配置', advice: 'core' },
+        { re: /(world[_-]?info|lorebook|wi_)/i, title: '世界书相关设置', desc: '世界书排序、筛选或状态记录', advice: 'ext' },
+        { re: /(regex|quick[_-]?repl|qr_)/i, title: '正则或快捷回复配置', desc: '正则脚本或快捷按钮的本地状态', advice: 'ext' },
+        { re: /(prompt|preset|instruct|context|sysprompt)/i, title: '提示词/预设配置', desc: '对话模板、系统提示词或预设偏好', advice: 'core' },
+        { re: /(chat[_-]?meta|chat[_-]?list|chat[_-]?manager|last[_-]?chat)/i, title: '聊天记录索引/状态', desc: '记录最近打开的聊天或聊天管理偏好', advice: 'ext' },
+        { re: /(char|character|group|avatar|card)/i, title: '角色卡/群聊偏好', desc: '角色列表排序、筛选、分组或封面缓存', advice: 'ext' },
+        { re: /(theme|style|css|font|color|dark|light|bg|background|wallpaper|ui_|layout|sidebar|drawer|panel|toolbar|width|height|pos|position)/i, title: '界面外观与布局记忆', desc: '字体、背景、面板位置或折叠状态记忆', advice: 'ext' },
+        { re: /(cache|cached|bundle|hot[_-]?reload|etag|sha|version|update)/i, title: '脚本或资源缓存', desc: '远程脚本或资源缓存，删除后下次会自动重新拉取', advice: 'safe' },
+        { re: /(image|img|pic|photo|cover|thumb|icon|base64|blob)/i, title: '本地图片缓存', desc: '图片缓存容易占满空间，删除通常不影响聊天记录', advice: 'safe' },
+        { re: /(log|logs|debug|trace|history|recent|temp|tmp|draft|backup)/i, title: '日志/临时/历史缓存', desc: '临时草稿、运行日志或历史记录，通常可安全清理', advice: 'safe' },
+        { re: /(tts|voice|audio|sound|music|bgm|sd_|stable[_-]?diffusion|comfy|translate|trans_)/i, title: '语音/生图/翻译扩展数据', desc: '多媒体或翻译类扩展保存的本地配置', advice: 'ext' },
+        { re: /(vector|memory|summar|rag|smart[_-]?context|chromadb)/i, title: '记忆/总结/向量扩展数据', desc: '长期记忆或自动总结扩展的本地配置', advice: 'ext' },
+        { re: /(mvu|stat|status|hud|rpg|game|inventory|quest)/i, title: '状态栏/变量插件数据', desc: '角色状态栏或跑团变量类脚本的本地数据', advice: 'ext' },
+        { re: /^(st_|sillytavern)/i, title: '酒馆内置/扩展状态', desc: '酒馆或其扩展保存的本地偏好数据', advice: 'ext' },
+        { re: /(scroll|collapse|expand|open|closed|tab|page|sort|filter|search|selected|active|pin|favorite|star|tag|folder)/i, title: '操作状态记忆', desc: '记住上次停留的标签页、筛选条件或展开状态', advice: 'safe' },
     ];
 
-    function isLikelyCoreKey(key) {
-        return CORE_KEY_PATTERNS.some((re) => re.test(key));
+    function describeStorageKey(key, value) {
+        const val = typeof value === 'string' ? value : '';
+        const trimmed = val.trim();
+
+        // 先检测值内容特征（例如巨型 Base64 图片或整段 JS 代码缓存）
+        if (/^data:image\//i.test(trimmed) || (trimmed.length > 30000 && trimmed.includes('data:image/'))) {
+            return {
+                title: '图片 Base64 缓存',
+                desc: '包含 Base64 图片数据，非常占空间，通常可安全清理',
+                advice: 'safe',
+            };
+        }
+
+        if (trimmed.length > 10000 && (
+            trimmed.startsWith('// ==') ||
+            trimmed.startsWith('(function') ||
+            trimmed.startsWith('!function') ||
+            (trimmed.includes('function(') && trimmed.includes('return '))
+        )) {
+            return {
+                title: '脚本代码缓存',
+                desc: '远程脚本缓存下来的代码副本，删除后刷新会自动重下',
+                advice: 'safe',
+            };
+        }
+
+        for (let i = 0; i < KEY_RULES.length; i++) {
+            const rule = KEY_RULES[i];
+            if (rule.re.test(key)) {
+                return {
+                    title: rule.title,
+                    desc: rule.desc,
+                    advice: rule.advice,
+                };
+            }
+        }
+
+        // 未命中词典时，按值类型给出通俗中文说明
+        if (trimmed === 'true' || trimmed === 'false') {
+            return {
+                title: '功能开关记录',
+                desc: `第三方扩展或脚本保存的布尔开关（当前为 ${trimmed === 'true' ? '开启' : '关闭'}）`,
+                advice: 'ext',
+            };
+        }
+        if (/^\d+(\.\d+)?$/.test(trimmed)) {
+            const num = Number(trimmed);
+            if (num > 1600000000000 && num < 2200000000000) {
+                return {
+                    title: '时间戳记录',
+                    desc: '记录某项操作或缓存的更新时间，通常可安全清理',
+                    advice: 'safe',
+                };
+            }
+            return {
+                title: '数值设置项',
+                desc: '第三方扩展或脚本保存的单个数字参数',
+                advice: 'ext',
+            };
+        }
+        if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+            return {
+                title: '扩展/脚本配置数据',
+                desc: '结构化数据（JSON），不用对应插件时可考虑清理，点开可预览',
+                advice: 'ext',
+            };
+        }
+        if (/^https?:\/\//i.test(trimmed)) {
+            return {
+                title: '网址/链接记录',
+                desc: '保存的接口地址、图片链接或资源 URL',
+                advice: 'ext',
+            };
+        }
+        return {
+            title: '第三方插件/脚本数据',
+            desc: '由某个扩展或脚本写入的本地文本，可点开预览内容确认',
+            advice: 'ext',
+        };
     }
 
     function formatBytes(bytes) {
@@ -89,7 +177,7 @@
     function notify(type, message, title) {
         try {
             if (host.toastr && typeof host.toastr[type] === 'function') {
-                host.toastr[type](message, title || '酒馆状态监测', { timeOut: type === 'error' ? 8000 : 5000 });
+                host.toastr[type](message, title || '状态监测', { timeOut: type === 'error' ? 8000 : 5000 });
                 return;
             }
         } catch (_) { /* ignore */ }
@@ -115,11 +203,15 @@
                 }
                 const bytes = (key.length + value.length) * 2;
                 totalBytes += bytes;
+                const info = describeStorageKey(key, value);
                 items.push({
                     key,
                     bytes,
                     chars: value.length,
-                    isCore: isLikelyCoreKey(key),
+                    title: info.title,
+                    desc: info.desc,
+                    advice: info.advice,
+                    isCore: info.advice === 'core',
                 });
             }
         } catch (err) {
@@ -247,18 +339,18 @@
         if (!snap || snap.level === 'ok') return;
         const pct = Math.min(100, (snap.ratio * 100)).toFixed(1);
         const topItem = snap.ls.items[0];
-        const topHint = topItem ? `（最大项：${topItem.key}，占 ${formatBytes(topItem.bytes)}）` : '';
+        const topHint = topItem ? `（最大项：${topItem.title}「${topItem.key}」，占 ${formatBytes(topItem.bytes)}）` : '';
 
         if (snap.level === 'danger') {
             notify(
                 'error',
-                `localStorage 已占用 ${formatBytes(snap.ls.totalBytes)}（约 ${pct}%），即将爆满可能导致设置丢失或脚本异常${topHint}。请在扩展菜单打开「酒馆状态监测」及时清理。`,
+                `本地存储已占用 ${formatBytes(snap.ls.totalBytes)}（约 ${pct}%），即将爆满可能导致设置丢失或脚本异常${topHint}。请在扩展菜单打开「状态监测」及时清理。`,
                 '存储空间告急'
             );
         } else if (snap.level === 'warn') {
             notify(
                 'warning',
-                `localStorage 已占用 ${formatBytes(snap.ls.totalBytes)}（约 ${pct}%）${topHint}，建议抽空检查清理冗余缓存。`,
+                `本地存储已占用 ${formatBytes(snap.ls.totalBytes)}（约 ${pct}%）${topHint}，建议抽空检查清理冗余缓存。`,
                 '存储空间提醒'
             );
         }
@@ -369,6 +461,7 @@
                 font-weight: 700;
                 margin: 0;
                 min-width: 0;
+                white-space: nowrap;
             }
             #${MODAL_ID} .stm-ver-pill {
                 font-size: 10px;
@@ -376,13 +469,13 @@
                 padding: 2px 6px;
                 border-radius: 999px;
                 background: rgba(128, 128, 128, 0.2);
-                opacity: 0.8;
+                opacity: 0.78;
                 white-space: nowrap;
             }
             #${MODAL_ID} .stm-header-actions {
                 display: flex;
                 align-items: center;
-                gap: 8px;
+                gap: 6px;
                 flex-shrink: 0;
             }
             #${MODAL_ID} .stm-icon-btn {
@@ -398,6 +491,7 @@
                 color: inherit;
                 font-size: 12px;
                 cursor: pointer;
+                white-space: nowrap;
             }
             #${MODAL_ID} .stm-icon-btn:hover {
                 background: rgba(128, 128, 128, 0.24);
@@ -558,22 +652,44 @@
                 min-width: 0;
                 flex: 1;
             }
-            #${MODAL_ID} .stm-item-key {
+            #${MODAL_ID} .stm-item-title-row {
                 font-size: 13px;
-                font-weight: 600;
-                word-break: break-all;
+                font-weight: 700;
                 display: flex;
                 align-items: center;
                 gap: 6px;
                 flex-wrap: wrap;
+            }
+            #${MODAL_ID} .stm-item-key {
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 11px;
+                opacity: 0.65;
+                word-break: break-all;
+                margin-top: 2px;
+            }
+            #${MODAL_ID} .stm-item-desc {
+                font-size: 11.5px;
+                opacity: 0.85;
+                margin-top: 4px;
+                line-height: 1.4;
             }
             #${MODAL_ID} .stm-tag {
                 font-size: 10px;
                 padding: 2px 6px;
                 border-radius: 999px;
                 font-weight: 600;
-                background: rgba(59, 130, 246, 0.2);
+            }
+            #${MODAL_ID} .stm-tag.is-core {
+                background: rgba(59, 130, 246, 0.22);
                 color: #60a5fa;
+            }
+            #${MODAL_ID} .stm-tag.is-safe {
+                background: rgba(34, 197, 94, 0.2);
+                color: #4ade80;
+            }
+            #${MODAL_ID} .stm-tag.is-ext {
+                background: rgba(168, 85, 247, 0.2);
+                color: #c084fc;
             }
             #${MODAL_ID} .stm-tag.is-large {
                 background: rgba(245, 158, 11, 0.22);
@@ -581,7 +697,7 @@
             }
             #${MODAL_ID} .stm-item-meta {
                 font-size: 11px;
-                opacity: 0.72;
+                opacity: 0.68;
                 margin-top: 3px;
             }
             #${MODAL_ID} .stm-item-actions {
@@ -716,7 +832,7 @@
         item.innerHTML = `
             <div class="stm-menu-left">
                 <i class="fa-solid fa-gauge-high fa-fw"></i>
-                <span>酒馆状态监测</span>
+                <span>状态监测</span>
             </div>
             <span class="stm-menu-badge" data-role="badge">--</span>
         `;
@@ -739,7 +855,7 @@
         const badge = item.querySelector('[data-role="badge"]');
         if (!badge) return;
         const pct = Math.min(100, state.snapshot.ratio * 100).toFixed(0);
-        badge.textContent = `LS ${pct}%`;
+        badge.textContent = `${pct}%`;
         badge.classList.remove('is-warn', 'is-danger');
         if (state.snapshot.level === 'warn') badge.classList.add('is-warn');
         else if (state.snapshot.level === 'danger') badge.classList.add('is-danger');
@@ -751,24 +867,24 @@
         if (overlay) return overlay;
 
         const verTag = BUILD_HASH && !BUILD_HASH.startsWith('__')
-            ? `v${BUILD_VERSION} · ${BUILD_HASH.slice(0, 7)}`
+            ? `v${BUILD_VERSION}`
             : 'local';
 
         overlay = doc.createElement('div');
         overlay.id = MODAL_ID;
         overlay.innerHTML = `
-            <div class="stm-panel" role="dialog" aria-modal="true" aria-label="酒馆状态监测">
+            <div class="stm-panel" role="dialog" aria-modal="true" aria-label="状态监测">
                 <div class="stm-header">
                     <h3 class="stm-title">
                         <i class="fa-solid fa-gauge-high"></i>
-                        <span>酒馆状态监测</span>
-                        <span class="stm-ver-pill" title="构建时间：${escapeHtml(BUILD_TIME)}">${escapeHtml(verTag)}</span>
+                        <span>状态监测</span>
+                        <span class="stm-ver-pill">${escapeHtml(verTag)}</span>
                     </h3>
                     <div class="stm-header-actions">
-                        <button type="button" class="stm-icon-btn" data-action="export" title="导出 localStorage JSON 备份">
+                        <button type="button" class="stm-icon-btn" data-action="export" title="备份">
                             <i class="fa-solid fa-download"></i><span>备份</span>
                         </button>
-                        <button type="button" class="stm-icon-btn" data-action="refresh" title="刷新状态并静默检查更新">
+                        <button type="button" class="stm-icon-btn" data-action="refresh" title="刷新">
                             <i class="fa-solid fa-rotate-right"></i><span>刷新</span>
                         </button>
                         <button type="button" class="stm-icon-btn" data-action="close" title="关闭">
@@ -779,12 +895,12 @@
                 <div class="stm-summary" data-role="summary"></div>
                 <div class="stm-tabs">
                     <div class="stm-tab-group">
-                        <button type="button" class="stm-tab-btn is-active" data-tab="ls">localStorage 明细</button>
-                        <button type="button" class="stm-tab-btn" data-tab="overview">运行与配额详情</button>
+                        <button type="button" class="stm-tab-btn is-active" data-tab="ls">本地存储明细</button>
+                        <button type="button" class="stm-tab-btn" data-tab="overview">运行与配额</button>
                     </div>
                     <div class="stm-toolbar" data-role="ls-toolbar">
-                        <input type="search" class="stm-search" data-role="search" placeholder="搜索 Key 名称..." />
-                        <button type="button" class="stm-icon-btn" data-action="toggle-sort" title="切换排序方式">
+                        <input type="search" class="stm-search" data-role="search" placeholder="搜索中文用途或英文名..." />
+                        <button type="button" class="stm-icon-btn" data-action="toggle-sort" title="切换排序">
                             <i class="fa-solid fa-arrow-down-wide-short"></i><span data-role="sort-label">按大小</span>
                         </button>
                     </div>
@@ -842,9 +958,10 @@
             }
             if (action === 'delete-key') {
                 const key = btn.getAttribute('data-key');
+                const title = btn.getAttribute('data-title') || '';
                 const isCore = btn.getAttribute('data-core') === '1';
                 const bytes = Number(btn.getAttribute('data-bytes') || 0);
-                promptDeleteKey(key, bytes, isCore);
+                promptDeleteKey(key, title, bytes, isCore);
                 return;
             }
 
@@ -884,9 +1001,8 @@
         if (btn) btn.classList.add('is-spinning');
         try {
             const snap = await refreshModal(false);
-            notify('info', `已刷新：localStorage 占用 ${formatBytes(snap.ls.totalBytes)}（${(snap.ratio * 100).toFixed(1)}%）`);
+            notify('info', `已刷新：本地存储占用 ${formatBytes(snap.ls.totalBytes)}（${(snap.ratio * 100).toFixed(1)}%）`);
 
-            // 并行静默检查热更新（手机端无 Shift 键陷阱，普通点击即检查）
             const loaderApi = host[LOADER_KEY];
             if (loaderApi && typeof loaderApi.checkAndReload === 'function' && !state.updateChecking) {
                 state.updateChecking = true;
@@ -957,13 +1073,14 @@
         });
     }
 
-    async function promptDeleteKey(key, bytes, isCore) {
+    async function promptDeleteKey(key, itemTitle, bytes, isCore) {
         const extraWarn = isCore
-            ? '注意：该项看起来属于酒馆或扩展核心配置，删除后可能导致部分设置恢复默认！建议先点击右上角「备份」。'
-            : '删除后无法撤销，建议确认该项为冗余缓存或不再需要的脚本数据。';
+            ? '注意：该项属于核心配置，删除后可能导致部分设置恢复默认！建议先点击右上角「备份」。'
+            : '删除后无法撤销，如不确定可先点击右上角「备份」。';
+        const label = itemTitle ? `${itemTitle}（${key}）` : key;
         const confirmed = await openConfirmDialog({
-            title: '确认删除该 localStorage 项？',
-            message: `键名：${key}（${formatBytes(bytes)}）。${extraWarn}`,
+            title: '确认删除该存储项？',
+            message: `目标：${label}，占用 ${formatBytes(bytes)}。${extraWarn}`,
             confirmText: '确认删除',
             danger: true,
         });
@@ -972,7 +1089,7 @@
         try {
             host.localStorage.removeItem(key);
             if (state.expandedKey === key) state.expandedKey = null;
-            notify('success', `已删除「${key}」，释放 ${formatBytes(bytes)}`);
+            notify('success', `已删除「${itemTitle || key}」，释放 ${formatBytes(bytes)}`);
             await refreshModal(false);
         } catch (err) {
             notify('error', `删除失败：${err && err.message ? err.message : err}`);
@@ -996,7 +1113,7 @@
             a.click();
             a.remove();
             setTimeout(() => host.URL.revokeObjectURL(url), 3000);
-            notify('success', '已导出 localStorage 备份文件');
+            notify('success', '已导出本地存储备份文件');
         } catch (err) {
             notify('error', `导出失败：${err && err.message ? err.message : err}`);
         }
@@ -1053,7 +1170,7 @@
 
         summary.innerHTML = `
             <div class="stm-meter-row">
-                <span><strong>localStorage 占用：</strong>${formatBytes(snap.ls.totalBytes)} / ${formatBytes(CONFIG.lsQuotaBytes)}（${pctText}% · ${snap.ls.count} 项）</span>
+                <span><strong>本地存储（localStorage）：</strong>${formatBytes(snap.ls.totalBytes)} / ${formatBytes(CONFIG.lsQuotaBytes)}（${pctText}% · ${snap.ls.count} 项）</span>
                 <span class="${levelClass}" style="font-weight:600;">${statusText}</span>
             </div>
             <div class="stm-meter-track">
@@ -1061,7 +1178,7 @@
             </div>
             <div class="stm-stats-grid">
                 <div class="stm-stat-card">
-                    <div class="stm-stat-label">站点总存储（含 IDB）</div>
+                    <div class="stm-stat-label">浏览器总存储</div>
                     <div class="stm-stat-val" title="${escapeHtml(quotaText)}">${escapeHtml(quotaText)}</div>
                 </div>
                 <div class="stm-stat-card">
@@ -1069,15 +1186,21 @@
                     <div class="stm-stat-val">${snap.runtime.chatLength !== null ? `${snap.runtime.chatLength} 条` : '--'} / ${snap.runtime.renderedMsgs}</div>
                 </div>
                 <div class="stm-stat-card">
-                    <div class="stm-stat-label">页面 DOM 节点数</div>
+                    <div class="stm-stat-label">页面元素数量</div>
                     <div class="stm-stat-val ${domWarn ? 'is-warn' : ''}">${snap.runtime.domNodes.toLocaleString()}</div>
                 </div>
                 <div class="stm-stat-card">
-                    <div class="stm-stat-label">JS 堆内存</div>
+                    <div class="stm-stat-label">页面内存占用</div>
                     <div class="stm-stat-val">${escapeHtml(memText)}</div>
                 </div>
             </div>
         `;
+    }
+
+    function renderAdviceTag(advice) {
+        if (advice === 'core') return '<span class="stm-tag is-core">核心·勿删</span>';
+        if (advice === 'safe') return '<span class="stm-tag is-safe">可清理</span>';
+        return '<span class="stm-tag is-ext">扩展/偏好</span>';
     }
 
     function renderBody() {
@@ -1091,7 +1214,12 @@
         if (state.activeTab === 'ls') {
             let list = snap.ls.items.slice();
             if (state.searchQuery) {
-                list = list.filter((it) => it.key.toLowerCase().includes(state.searchQuery));
+                const q = state.searchQuery;
+                list = list.filter((it) =>
+                    it.key.toLowerCase().includes(q) ||
+                    it.title.toLowerCase().includes(q) ||
+                    it.desc.toLowerCase().includes(q)
+                );
             }
             if (state.sortBy === 'name') {
                 list.sort((a, b) => a.key.localeCompare(b.key));
@@ -1100,13 +1228,13 @@
             }
 
             if (list.length === 0) {
-                body.innerHTML = `<div class="stm-empty">${state.searchQuery ? '没有匹配的 localStorage 项' : 'localStorage 当前为空'}</div>`;
+                body.innerHTML = `<div class="stm-empty">${state.searchQuery ? '没有匹配的存储项' : '本地存储当前为空'}</div>`;
                 return;
             }
 
             const html = list.map((it) => {
                 const share = snap.ls.totalBytes > 0 ? ((it.bytes / snap.ls.totalBytes) * 100).toFixed(1) : '0.0';
-                const isLarge = it.bytes >= 200 * 1024; // >= 200KB 标记大体积
+                const isLarge = it.bytes >= 200 * 1024;
                 const isExpanded = state.expandedKey === it.key;
                 let previewHtml = '';
 
@@ -1125,18 +1253,20 @@
                     <div class="stm-item">
                         <div class="stm-item-head" data-toggle-key="${escapeHtml(it.key)}">
                             <div class="stm-item-main">
-                                <div class="stm-item-key">
-                                    <span>${escapeHtml(it.key)}</span>
-                                    ${it.isCore ? '<span class="stm-tag">核心配置</span>' : ''}
+                                <div class="stm-item-title-row">
+                                    <span>${escapeHtml(it.title)}</span>
+                                    ${renderAdviceTag(it.advice)}
                                     ${isLarge ? '<span class="stm-tag is-large">大体积</span>' : ''}
                                 </div>
-                                <div class="stm-item-meta">${formatBytes(it.bytes)}（占已用 ${share}% · ${it.chars.toLocaleString()} 字符）· 点击${isExpanded ? '收起' : '预览'}</div>
+                                <div class="stm-item-key">${escapeHtml(it.key)}</div>
+                                <div class="stm-item-desc">${escapeHtml(it.desc)}</div>
+                                <div class="stm-item-meta">${formatBytes(it.bytes)}（占已用 ${share}% · ${it.chars.toLocaleString()} 字符）· 点击${isExpanded ? '收起' : '预览内容'}</div>
                             </div>
                             <div class="stm-item-actions">
                                 <button type="button" class="stm-btn-sm" data-action="copy-val" data-key="${escapeHtml(it.key)}" title="复制内容">
                                     <i class="fa-regular fa-copy"></i>
                                 </button>
-                                <button type="button" class="stm-btn-sm stm-btn-danger" data-action="delete-key" data-key="${escapeHtml(it.key)}" data-bytes="${it.bytes}" data-core="${it.isCore ? '1' : '0'}" title="删除该项">
+                                <button type="button" class="stm-btn-sm stm-btn-danger" data-action="delete-key" data-key="${escapeHtml(it.key)}" data-title="${escapeHtml(it.title)}" data-bytes="${it.bytes}" data-core="${it.isCore ? '1' : '0'}" title="删除">
                                     <i class="fa-solid fa-trash-can"></i>
                                 </button>
                             </div>
@@ -1154,11 +1284,11 @@
         const idbRows = snap.idbList
             ? (snap.idbList.length
                 ? snap.idbList.map((d) => `<div class="stm-kv-row"><span>${escapeHtml(d.name)}</span><span>v${d.version}</span></div>`).join('')
-                : '<div class="stm-kv-row"><span>无 IndexedDB 数据库</span><span>--</span></div>')
-            : '<div class="stm-kv-row"><span>当前浏览器不支持列出 IndexedDB 列表</span><span>--</span></div>';
+                : '<div class="stm-kv-row"><span>暂无本地数据库</span><span>--</span></div>')
+            : '<div class="stm-kv-row"><span>当前浏览器不支持列出数据库</span><span>--</span></div>';
 
         const ssRows = snap.ss.items.slice(0, 8).map((it) =>
-            `<div class="stm-kv-row"><span>${escapeHtml(it.key)}</span><span>${formatBytes(it.bytes)}</span></div>`
+            `<div class="stm-kv-row"><span>${escapeHtml(it.title)}（${escapeHtml(it.key)}）</span><span>${formatBytes(it.bytes)}</span></div>`
         ).join('') || '<div class="stm-kv-row"><span>当前为空</span><span>0 B</span></div>';
 
         const versionLabel = BUILD_HASH && !BUILD_HASH.startsWith('__')
@@ -1167,27 +1297,27 @@
 
         body.innerHTML = `
             <div class="stm-section">
-                <h4><i class="fa-solid fa-comments"></i> 酒馆上下文状态</h4>
+                <h4><i class="fa-solid fa-comments"></i> 酒馆运行状态</h4>
                 <div class="stm-kv-list">
                     <div class="stm-kv-row"><span>当前角色 / 群聊</span><span>${escapeHtml(snap.runtime.activeName)}</span></div>
                     <div class="stm-kv-row"><span>聊天记录总数 / 当前渲染楼层</span><span>${snap.runtime.chatLength !== null ? snap.runtime.chatLength : '--'} / ${snap.runtime.renderedMsgs}</span></div>
                     <div class="stm-kv-row"><span>角色卡数 / 群聊数</span><span>${snap.runtime.charCount !== null ? snap.runtime.charCount : '--'} / ${snap.runtime.groupCount !== null ? snap.runtime.groupCount : '--'}</span></div>
-                    <div class="stm-kv-row"><span>页面 DOM 节点数</span><span>${snap.runtime.domNodes.toLocaleString()}${snap.runtime.domNodes >= CONFIG.domWarnCount ? '（偏高，建议调小渲染楼层数）' : ''}</span></div>
+                    <div class="stm-kv-row"><span>页面元素数量</span><span>${snap.runtime.domNodes.toLocaleString()}${snap.runtime.domNodes >= CONFIG.domWarnCount ? '（偏高，建议调小渲染楼层数）' : ''}</span></div>
                 </div>
             </div>
             <div class="stm-section">
-                <h4><i class="fa-solid fa-database"></i> IndexedDB 数据库</h4>
+                <h4><i class="fa-solid fa-database"></i> 本地数据库（IndexedDB）</h4>
                 <div class="stm-kv-list">${idbRows}</div>
             </div>
             <div class="stm-section">
-                <h4><i class="fa-solid fa-clock-rotate-left"></i> sessionStorage（共 ${snap.ss.count} 项 · ${formatBytes(snap.ss.totalBytes)}）</h4>
+                <h4><i class="fa-solid fa-clock-rotate-left"></i> 临时会话缓存（共 ${snap.ss.count} 项 · ${formatBytes(snap.ss.totalBytes)}）</h4>
                 <div class="stm-kv-list">${ssRows}</div>
             </div>
             <div class="stm-section">
                 <h4><i class="fa-solid fa-code-branch"></i> 脚本信息</h4>
                 <div class="stm-kv-list">
                     <div class="stm-kv-row"><span>当前版本</span><span>${escapeHtml(versionLabel)}</span></div>
-                    <div class="stm-kv-row"><span>检测模式</span><span>按需检测（启动 / 打开面板 / 手动刷新）</span></div>
+                    <div class="stm-kv-row"><span>检测模式</span><span>按需检测（进入 / 打开面板 / 手动刷新）</span></div>
                 </div>
             </div>
         `;
@@ -1198,7 +1328,7 @@
         renderSummary();
         renderBody();
         if (showToast) {
-            notify('info', `已刷新：localStorage 占用 ${formatBytes(snap.ls.totalBytes)}（${(snap.ratio * 100).toFixed(1)}%）`);
+            notify('info', `已刷新：本地存储占用 ${formatBytes(snap.ls.totalBytes)}（${(snap.ratio * 100).toFixed(1)}%）`);
         }
         return snap;
     }
@@ -1263,7 +1393,7 @@
             collectSnapshot().catch(() => { /* ignore */ });
         }
         if (reloadState.prevHash && BUILD_HASH && reloadState.prevHash !== BUILD_HASH) {
-            notify('success', `已热更新至 v${BUILD_VERSION}（${BUILD_HASH.slice(0, 7)}）`);
+            notify('success', `已热更新至 v${BUILD_VERSION}`);
         }
     } else {
         // 首次进入时检测一次，仅在偏高/爆满时提醒
